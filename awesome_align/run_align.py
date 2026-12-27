@@ -17,6 +17,7 @@
 
 
 import argparse
+from functools import partial
 import random
 import itertools
 import os
@@ -88,6 +89,11 @@ class LineByLineTextDataset(IterableDataset):
             offset_end = None
             worker_id = 0
 
+        # Several byte offsets may round up to the end of the same line.
+        # A worker with an empty interval must not read the next worker's row.
+        if offset_end is not None and offset_start >= offset_end:
+            return
+
         with open(self.file_path, encoding="utf-8") as f:
             f.seek(offset_start)
             line = f.readline()
@@ -144,14 +150,15 @@ def merge_files(writers):
     return
 
 
+def _collate(examples, pad_token_id):
+    worker_ids, ids_src, ids_tgt, bpe2word_map_src, bpe2word_map_tgt, sents_src, sents_tgt = zip(*examples)
+    ids_src = pad_sequence(ids_src, batch_first=True, padding_value=pad_token_id)
+    ids_tgt = pad_sequence(ids_tgt, batch_first=True, padding_value=pad_token_id)
+    return worker_ids, ids_src, ids_tgt, bpe2word_map_src, bpe2word_map_tgt, sents_src, sents_tgt
+
+
 def word_align(args, model: PreTrainedModel, tokenizer: PreTrainedTokenizer):
-
-    def collate(examples):
-        worker_ids, ids_src, ids_tgt, bpe2word_map_src, bpe2word_map_tgt, sents_src, sents_tgt = zip(*examples)
-        ids_src = pad_sequence(ids_src, batch_first=True, padding_value=tokenizer.pad_token_id)
-        ids_tgt = pad_sequence(ids_tgt, batch_first=True, padding_value=tokenizer.pad_token_id)
-        return worker_ids, ids_src, ids_tgt, bpe2word_map_src, bpe2word_map_tgt, sents_src, sents_tgt
-
+    collate = partial(_collate, pad_token_id=tokenizer.pad_token_id)
     offsets = find_offsets(args.data_file, args.num_workers)
     dataset = LineByLineTextDataset(tokenizer, file_path=args.data_file, offsets=offsets)
     dataloader = DataLoader(
